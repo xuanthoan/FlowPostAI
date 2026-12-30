@@ -3,12 +3,15 @@ import { invoke, isTauri } from './helpers/tauri';
 
 const mockImplCode = `
 window.__TAURI_MOCK__ = true;
-window.__TAURI_INTERNALS__ = {};
+window.__TAURI_INTERNALS__ = {
+  invoke: (cmd, args) => window.__TAURI_MOCK_IMPL__(cmd, args),
+  convertFileSrc: (path) => 'asset://localhost/' + encodeURIComponent(path),
+};
 (() => {
   let mockContents = [];
   let mockSchedules = [];
   let mockSelectedPageId = null;
-  let mockConfig = { intervalSeconds: 30, enabled: true, selectedPageId: null };
+  let mockConfig = { intervalSeconds: 30, enabled: false, selectedPageId: null };
   window.__TAURI_MOCK_IMPL__ = async (cmd, args) => {
     const baseUrl = 'http://127.0.0.1:20128/v1';
     switch (cmd) {
@@ -106,6 +109,12 @@ window.__TAURI_INTERNALS__ = {};
       }
       case 'get_scheduler_config':
         return { intervalSeconds: mockConfig.intervalSeconds, enabled: mockConfig.enabled, selectedPageId: mockSelectedPageId };
+      case 'start_scheduler':
+        mockConfig.enabled = true;
+        return;
+      case 'stop_scheduler':
+        mockConfig.enabled = false;
+        return;
       case 'set_scheduler_config': {
         const cfg = args?.config;
         if (!cfg || cfg.intervalSeconds == 0 || cfg.intervalSeconds > 3600) throw new Error('Khoảng kiểm tra phải từ 1 đến 3600 giây');
@@ -137,6 +146,8 @@ window.__TAURI_INTERNALS__ = {};
       case 'credential_status':
         return { hasFacebookToken: true };
       case 'list_media':
+        return [];
+      case 'list_styles':
         return [];
       default:
         throw new Error('Unknown mock command: ' + cmd);
@@ -219,5 +230,21 @@ test.describe('Schedule E2E (mock)', () => {
     expect(updated.status).toBe('Cancelled');
     await invoke(page, 'delete_schedule', { id: item.id });
     await invoke(page, 'delete_content', { id: saved.id });
+  });
+
+  test('SchedulePage shows scheduler disabled by default and toggles start/stop', async ({ page }) => {
+    await page.getByRole('button', { name: 'Lịch đăng bài', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Lịch đăng bài' })).toBeVisible();
+    await expect(page.getByText('Đang tắt (mặc định an toàn)')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Bật tự động đăng', exact: true }).click();
+    await expect(page.getByText('Đang bật')).toBeVisible();
+    const afterStart: any = await invoke(page, 'get_scheduler_config');
+    expect(afterStart.enabled).toBe(true);
+
+    await page.getByRole('button', { name: 'Tắt tự động đăng', exact: true }).click();
+    await expect(page.getByText('Đang tắt (mặc định an toàn)')).toBeVisible();
+    const afterStop: any = await invoke(page, 'get_scheduler_config');
+    expect(afterStop.enabled).toBe(false);
   });
 });

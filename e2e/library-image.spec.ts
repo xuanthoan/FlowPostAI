@@ -237,4 +237,55 @@ test.describe('Content warehouse AI image mock E2E', () => {
     await expect(button).toBeEnabled();
     expect(await graphCalls(page)).toHaveLength(0);
   });
+
+  test('blocks Thêm ảnh at 10 images while still allowing Thay ảnh', async ({ page }) => {
+    await page.addInitScript(`
+      const tenIds = Array.from({ length: 10 }, (_, i) => 'm-' + (i + 1));
+      window.__CONTENTS__.push({
+        id: 'c10',
+        title: 'Bài đã đủ 10 ảnh',
+        body: 'Nội dung 10 ảnh',
+        prompt: 'prompt 10',
+        style: 'cinematic',
+        topic: null,
+        customStyle: null,
+        mediaIds: tenIds,
+        status: 'draft',
+        createdAt: '2026-10-27T05:00:00Z',
+      });
+      for (const id of tenIds) {
+        window.__MEDIA__.push({ id, path: 'C:\\\\tmp\\\\' + id + '.png', name: id + '.png', mediaType: 'image', extension: 'png', size: 100 });
+      }
+    `);
+    await page.goto('/');
+    await openWarehouse(page);
+
+    const row10 = contentRow(page, 'Bài đã đủ 10 ảnh');
+    await expect(row10).toContainText('10 media');
+
+    // Thêm ảnh must be rejected before calling generate_image or update_content.
+    await row10.getByRole('button', { name: 'Đổi ảnh AI' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Đổi ảnh AI' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Nội dung đã có 10 ảnh');
+    await dialog.getByRole('button', { name: 'Thêm ảnh' }).click();
+
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('.error-box')).toBeVisible();
+    await expect(page.locator('.error-box')).toContainText('tối đa 10 ảnh');
+    expect(await ipcCalls(page)).toHaveLength(0);
+    await expect(row10).toContainText('10 media');
+
+    // Thay ảnh must still work and replace all 10 images with the new one.
+    await row10.getByRole('button', { name: 'Đổi ảnh AI' }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Thay ảnh' }).click();
+
+    await expect(page.getByText('Đã tạo ảnh AI và cập nhật bài viết')).toBeVisible();
+    await expect(row10).toContainText('1 media');
+    const updatePayload = await lastPayload(page, 'update_content');
+    expect(updatePayload.contentId).toBe('c10');
+    expect(updatePayload.mediaIds).toEqual(['img-1']);
+    expect(await graphCalls(page)).toHaveLength(0);
+  });
 });

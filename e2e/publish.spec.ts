@@ -20,11 +20,11 @@ window.__TAURI_MOCK_IMPL__ = async (cmd, args) => {
       return [{ id: '111', name: 'Sống Tích Cực' }, { id: '222', name: 'Daily Motivation' }];
     }
     case 'publish_content': {
-      const pid = (args?.page_id || '').trim();
+      const pid = (args?.pageId || '').trim();
       const msg = (args?.message || '').trim();
-      const imgs = Array.isArray(args?.image_paths)
-        ? args.image_paths
-        : (args?.image_path ? [args.image_path] : []);
+      const imgs = Array.isArray(args?.imagePaths)
+        ? args.imagePaths
+        : (args?.imagePath ? [args.imagePath] : []);
       if (!pid) throw new Error('Thiếu pageId');
       if (!msg) throw new Error('Vui lòng nhập nội dung');
       if (imgs.length > 10) throw new Error('Chỉ đăng tối đa 10 ảnh mỗi bài');
@@ -58,13 +58,13 @@ test.describe('Publish E2E (mock)', () => {
   });
 
   test('publish_content text should succeed', async ({ page }) => {
-    const res: any = await invoke(page, 'publish_content', { page_id: '111', message: 'hello from e2e', image_path: null });
+    const res: any = await invoke(page, 'publish_content', { pageId: '111', message: 'hello from e2e', imagePath: null });
     expect(res.id).toBe('mock_post_123');
   });
 
   test('publish_content with image .exe should fail', async ({ page }) => {
     try {
-      await invoke(page, 'publish_content', { page_id: '111', message: 'hello', image_path: 'C:\\tmp\\a.exe' });
+      await invoke(page, 'publish_content', { pageId: '111', message: 'hello', imagePath: 'C:\\tmp\\a.exe' });
       throw new Error('should have failed');
     } catch (e) {
       expect(String(e)).toContain('Định dạng ảnh không hỗ trợ');
@@ -89,9 +89,9 @@ test.describe('Publish E2E (mock)', () => {
 
   test('publish_content with 2 images should succeed', async ({ page }) => {
     const res: any = await invoke(page, 'publish_content', {
-      page_id: '111', message: 'album',
-      image_path: 'C:\\tmp\\a.png',
-      image_paths: ['C:\\tmp\\a.png', 'C:\\tmp\\b.jpg'],
+      pageId: '111', message: 'album',
+      imagePath: 'C:\\tmp\\a.png',
+      imagePaths: ['C:\\tmp\\a.png', 'C:\\tmp\\b.jpg'],
     });
     expect(res.id).toBe('mock_post_123');
     expect(res.imageCount).toBe(2);
@@ -100,8 +100,8 @@ test.describe('Publish E2E (mock)', () => {
   test('publish_content with 11 images should fail', async ({ page }) => {
     try {
       await invoke(page, 'publish_content', {
-        page_id: '111', message: 'too many', image_path: null,
-        image_paths: Array.from({ length: 11 }, (_, i) => `C:\\tmp\\${i}.png`),
+        pageId: '111', message: 'too many', imagePath: null,
+        imagePaths: Array.from({ length: 11 }, (_, i) => `C:\\tmp\\${i}.png`),
       });
       throw new Error('should have failed');
     } catch (e) {

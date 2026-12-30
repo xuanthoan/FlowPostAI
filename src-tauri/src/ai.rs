@@ -226,6 +226,7 @@ struct ChatCompletionResponse {
     choices: Vec<Choice>,
 }
 
+#[derive(Debug)]
 pub struct RawCompletion {
     pub content: String,
     pub finish_reason: Option<String>,
@@ -570,6 +571,129 @@ fn decide_retry(
     }
 }
 
+const MAX_TRANSIENT_HTTP_RETRIES: u32 = 2;
+
+fn is_transient_http_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+fn transient_retry_delay_ms(attempt: u32) -> u64 {
+    if cfg!(test) {
+        10
+    } else {
+        1_000u64.saturating_mul(1u64 << attempt)
+    }
+}
+
+fn extract_error_message(response_body: &str) -> Option<String> {
+    let json = serde_json::from_str::<Value>(response_body).ok()?;
+    let target = match &json {
+        Value::Array(items) => items.first()?,
+        _ => &json,
+    };
+    target
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn format_ai_http_error(status: u16, response_body: &str, model: &str) -> String {
+    match status {
+        401 | 403 => "API key không hợp lệ hoặc hết hạn.".to_string(),
+        429 => "Quá nhiều yêu cầu, vui lòng thử lại sau.".to_string(),
+        500 => "AI server đang gặp sự cố, vui lòng thử lại.".to_string(),
+        502 | 504 => format!(
+            "Máy chủ AI tạm thời không phản hồi ({}), vui lòng thử lại sau vài giây.",
+            status
+        ),
+        503 => format!(
+            "Model '{}' đang quá tải tạm thời (503). Vui lòng thử lại sau vài giây hoặc chuyển sang model khác (ví dụ gemini-2.5-flash) ở ô Model hoặc Cài đặt → Model AI.",
+            model
+        ),
+        _ => {
+            let base = if let Some(msg) = extract_error_message(response_body) {
+                format!("Lỗi AI ({}): {}", status, msg)
+            } else if serde_json::from_str::<Value>(response_body).is_ok() {
+                format!(
+                    "Lỗi AI ({}): {}",
+                    status,
+                    &response_body.chars().take(300).collect::<String>()
+                )
+            } else {
+                format!(
+                    "Lỗi HTTP {}: {}",
+                    status,
+                    &response_body.chars().take(300).collect::<String>()
+                )
+            };
+            append_image_model_hint(base, model, status)
+        }
+    }
+}
+
+enum ChatAttemptOutcome {
+    Ok(RawCompletion),
+    RetryableHttp { status: u16, message: String },
+    Fatal(String),
+}
+
+async fn send_chat_attempt(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    body: &str,
+    model: &str,
+) -> ChatAttemptOutcome {
+    let resp = match client
+        .post(url)
+        .header("Authorization", format!("Bearer {}", key))
+        .header("Content-Type", "application/json; charset=utf-8")
+        .body(body.to_string())
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[FlowPost AI] AI request failed: url={} error={:#}", url, e);
+            return ChatAttemptOutcome::Fatal(format!(
+                "Không thể kết nối AI provider: {} (url: {})",
+                e, url
+            ));
+        }
+    };
+
+    let status = resp.status().as_u16();
+    let response_bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => return ChatAttemptOutcome::Fatal(e.to_string()),
+    };
+    let response_body = decode_response_bytes(&response_bytes);
+
+    if status >= 200 && status < 300 {
+        let parsed = if response_body.trim_start().starts_with("data:")
+            || response_body.contains("\ndata:")
+        {
+            parse_sse_response(&response_body)
+        } else {
+            parse_json_completion(&response_body)
+        };
+        match parsed {
+            Ok(raw) => ChatAttemptOutcome::Ok(raw),
+            Err(err) => ChatAttemptOutcome::Fatal(err),
+        }
+    } else {
+        let message = format_ai_http_error(status, &response_body, model);
+        if is_transient_http_status(status) {
+            ChatAttemptOutcome::RetryableHttp { status, message }
+        } else {
+            ChatAttemptOutcome::Fatal(message)
+        }
+    }
+}
+
 async fn send_chat_once(
     client: &reqwest::Client,
     url: &str,
@@ -577,59 +701,28 @@ async fn send_chat_once(
     body: &str,
     model: &str,
 ) -> Result<RawCompletion, String> {
-    let resp = client
-        .post(url)
-        .header("Authorization", format!("Bearer {}", key))
-        .header("Content-Type", "application/json; charset=utf-8")
-        .body(body.to_string())
-        .send()
-        .await
-        .map_err(|e| {
-            eprintln!("[FlowPost AI] AI request failed: url={} error={:#}", url, e);
-            format!("Không thể kết nối AI provider: {} (url: {})", e, url)
-        })?;
-
-    let status = resp.status().as_u16();
-    let response_bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let response_body = decode_response_bytes(&response_bytes);
-
-    if status >= 200 && status < 300 {
-        if response_body.trim_start().starts_with("data:") || response_body.contains("\ndata:") {
-            parse_sse_response(&response_body)
-        } else {
-            parse_json_completion(&response_body)
-        }
-    } else {
-        let error_msg = match status {
-            401 | 403 => "API key không hợp lệ hoặc hết hạn.".to_string(),
-            429 => "Quá nhiều yêu cầu, vui lòng thử lại sau.".to_string(),
-            500 => "AI server đang gặp sự cố, vui lòng thử lại.".to_string(),
-            _ => {
-                let base = if let Ok(json) = serde_json::from_str::<Value>(&response_body) {
-                    if let Some(msg) = json
-                        .get("error")
-                        .and_then(|e| e.get("message"))
-                        .and_then(|m| m.as_str())
-                    {
-                        format!("Lỗi AI ({}): {}", status, msg)
-                    } else {
-                        format!(
-                            "Lỗi AI ({}): {}",
-                            status,
-                            &response_body.chars().take(300).collect::<String>()
-                        )
-                    }
-                } else {
-                    format!(
-                        "Lỗi HTTP {}: {}",
-                        status,
-                        &response_body.chars().take(300).collect::<String>()
-                    )
-                };
-                append_image_model_hint(base, model, status)
+    let mut attempt: u32 = 0;
+    loop {
+        match send_chat_attempt(client, url, key, body, model).await {
+            ChatAttemptOutcome::Ok(raw) => return Ok(raw),
+            ChatAttemptOutcome::Fatal(err) => return Err(err),
+            ChatAttemptOutcome::RetryableHttp { status, message } => {
+                if attempt >= MAX_TRANSIENT_HTTP_RETRIES {
+                    return Err(message);
+                }
+                let delay_ms = transient_retry_delay_ms(attempt);
+                eprintln!(
+                    "[FlowPost AI] transient HTTP {} for model={}, retrying ({}/{}) after {}ms",
+                    status,
+                    model,
+                    attempt + 1,
+                    MAX_TRANSIENT_HTTP_RETRIES,
+                    delay_ms
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                attempt += 1;
             }
-        };
-        Err(error_msg)
+        }
     }
 }
 
@@ -1736,5 +1829,106 @@ mod tests {
         assert!(ensure_style_content_size(Some(&at_limit)).is_ok());
         let over = "😀".repeat(MAX_STYLE_CONTENT_CHARS + 1);
         assert!(ensure_style_content_size(Some(&over)).is_err());
+    }
+
+    #[test]
+    fn test_extract_error_message_handles_object_and_gemini_array() {
+        let openai_obj = r#"{"error":{"message":"Quota exceeded"}}"#;
+        assert_eq!(extract_error_message(openai_obj).as_deref(), Some("Quota exceeded"));
+
+        let gemini_arr = r#"[{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}]"#;
+        assert_eq!(
+            extract_error_message(gemini_arr).as_deref(),
+            Some("This model is currently experiencing high demand.")
+        );
+    }
+
+    #[test]
+    fn test_format_ai_http_error_503_suggests_retry_or_switching_model() {
+        let gemini_503 = r#"[{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}]"#;
+        let msg = format_ai_http_error(503, gemini_503, "models/gemini-3.8-flash");
+        assert!(msg.contains("503"));
+        assert!(msg.contains("models/gemini-3.8-flash"));
+        assert!(msg.contains("quá tải tạm thời"));
+        assert!(!msg.contains("UNAVAILABLE"), "must not leak raw JSON: {}", msg);
+    }
+
+    #[tokio::test]
+    async fn test_complete_with_retry_retries_on_503_and_succeeds() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!([{
+                "error": {
+                    "code": 503,
+                    "message": "This model is currently experiencing high demand.",
+                    "status": "UNAVAILABLE"
+                }
+            }])))
+            .up_to_n_times(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(build_mock_response("TIÊU ĐỀ MÈO\n\n\nChú mèo nhỏ dễ thương."))
+            .mount(&mock_server)
+            .await;
+
+        let client = reqwest::Client::builder().http1_only().build().unwrap();
+        let url = format!("{}/v1/chat/completions", mock_server.uri());
+        let raw = complete_with_retry(
+            &client,
+            &url,
+            "test_key_123",
+            "models/gemini-3.8-flash",
+            "sys",
+            "user",
+            DEFAULT_MAX_TOKENS,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(raw.content, "TIÊU ĐỀ MÈO\n\n\nChú mèo nhỏ dễ thương.");
+        assert_eq!(mock_server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_complete_with_retry_returns_friendly_503_after_exhausting_retries() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!([{
+                "error": {
+                    "code": 503,
+                    "message": "This model is currently experiencing high demand.",
+                    "status": "UNAVAILABLE"
+                }
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        let client = reqwest::Client::builder().http1_only().build().unwrap();
+        let url = format!("{}/v1/chat/completions", mock_server.uri());
+        let err = complete_with_retry(
+            &client,
+            &url,
+            "test_key_123",
+            "models/gemini-3.8-flash",
+            "sys",
+            "user",
+            DEFAULT_MAX_TOKENS,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("quá tải tạm thời (503)"));
+        assert!(err.contains("models/gemini-3.8-flash"));
+        assert_eq!(
+            mock_server.received_requests().await.unwrap().len(),
+            (MAX_TRANSIENT_HTTP_RETRIES + 1) as usize
+        );
     }
 }

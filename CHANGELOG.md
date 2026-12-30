@@ -4,6 +4,33 @@ Tất cả thay đổi đáng chú ý của FlowPost AI được ghi lại ở �
 
 ## [Unreleased]
 
+### Fixed
+- `src/components/PublishForm.jsx`, `e2e/publish-page.spec.ts`, `e2e/publish.spec.ts` — sửa tên tham số IPC của `publish_content` từ `snake_case` (`page_id`/`image_path`/`image_paths`) sang đúng chuẩn `camelCase` (`pageId`/`imagePath`/`imagePaths`) của Tauri v2.
+- `src/pages/SettingsPage.jsx`, `src-tauri/src/facebook.rs` — sửa luồng `Lưu` → `Kiểm tra` → `Tải Trang` cho phép dùng trực tiếp token đã lưu khi ô nhập trống; hỗ trợ dán trực tiếp **Page Access Token** (tự fallback sang `/me?fields=id,name` khi `/me/accounts` trả `#100` trên node `Page`); phân trang `/me/accounts` theo `limit=100` + cursor `after`; nâng Graph API từ `v19.0` lên `v22.0`; thêm per-metric fallback cho `get_post_insights` khi batch có metric bị Meta deprecate.
+- `src-tauri/src/security.rs` — `delete_facebook_token` nay dọn sạch toàn bộ cache Page Token `fb_page_{id}` đã lưu trong keyring và fallback.
+- `src-tauri/src/ai.rs` — tự động retry tối đa 2 lần với backoff (`1s` → `2s`) cho lỗi HTTP tạm thời (`429`/`500`/`502`/`503`/`504`), hỗ trợ parse lỗi JSON dạng mảng của Google Gemini (`[{"error":{"message":...}}]`), và trả thông báo tiếng Việt rõ ràng khi model quá tải (`503`) kèm gợi ý đổi model.
+
+### Added
+- `src/components/PublishForm.jsx`, `src/utils/format.js`, `src/styles.css`, `e2e/publish-page.spec.ts` — bổ sung ô tìm kiếm tiêu đề bài viết (hỗ trợ có dấu và không dấu tiếng Việt, đếm số kết quả khớp và nút xóa nhanh) trong bộ chọn `Chọn từ Kho nội dung` ở trang `Đăng bài` và modal `Đăng ngay`.
+- Toàn bộ giao diện (`src/App.jsx`, `src/pages/*`, `src/components/*`) — bổ sung tooltip tiếng Việt (`title`) cho tất cả nút tính năng ở thanh điều hướng, các trang và hộp thoại.
+- `src/pages/SettingsPage.jsx` — bổ sung tab `Giới thiệu` trong trang `Cài đặt` hiển thị thông tin phần mềm (phiên bản, tính năng nổi bật, kiến trúc lưu trữ & bảo mật cục bộ, tác giả, giấy phép và đường dẫn kho media từ `media_location`).
+- `e2e/ai.spec.ts` — bổ sung test kiểm tra tooltip trên thanh điều hướng/header và nội dung tab `Giới thiệu` trong `Cài đặt`.
+- `src/utils/format.js`, `src/hooks/useVisiblePolling.js`, `src/hooks/useProviderSettings.js`, `src/components/*` (8 component dùng chung), `src/pages/*` (8 trang riêng biệt) — tách monolith `src/App.jsx` (~2.985 dòng) thành kiến trúc module gọn gàng (~245 dòng shell + Dashboard trong `src/App.jsx`), giữ nguyên hợp đồng IPC và hành vi UI.
+- `src-tauri/src/security.rs` — 2 unit test cho Windows (`test_windows_keyring_stores_without_plaintext_fallback`, `test_windows_keyring_migrates_and_removes_fallback`) chứng minh lưu trực tiếp vào Windows Credential Manager và tự động migrate/xóa bản fallback plaintext.
+- `src-tauri/src/schedule.rs`, `src-tauri/src/auto_schedule.rs` — 2 unit test xác minh mặc định `enabled: false` cho cả hai scheduler; thêm `start_scheduler_if_enabled` / `start_auto_scheduler_if_enabled`.
+- `src/pages/SchedulePage.jsx` — thêm trạng thái và nút bật/tắt `Bật tự động đăng` / `Tắt tự động đăng` (gọi `start_scheduler` / `stop_scheduler`).
+- `e2e/library-image.spec.ts` — thêm test tự động cho guard giới hạn 10 ảnh trong `Kho nội dung` (`Thêm ảnh` bị chặn khi đã đủ 10 ảnh, `Thay ảnh` vẫn hoạt động).
+- `e2e/schedule.spec.ts` — thêm test xác minh `Lịch đăng bài` mặc định tắt và bật/tắt hoạt động đúng.
+
+### Security
+- `src-tauri/Cargo.toml` — bật feature `windows-native` cho `keyring` trên mục tiêu Windows (`[target.'cfg(target_os = "windows")'.dependencies]`) để sử dụng Windows Credential Manager.
+- `src-tauri/src/security.rs` — tự động xóa file `secure-credentials.json` khi toàn bộ key fallback đã được xóa/migrate hết.
+- `src-tauri/tauri.conf.json` — thu hẹp `assetProtocol.scope` từ `["$APPDATA/**"]` về `["$APPDATA/media/**"]` để webview chỉ truy cập thư mục media.
+
+### Changed
+- `src-tauri/src/schedule.rs`, `src-tauri/src/auto_schedule.rs`, `src-tauri/src/lib.rs` — đổi mặc định `enabled` từ `true` sang `false` khi cài mới; lúc khởi động app chỉ spawn vòng scheduler khi người dùng đã chủ động bật (vẫn luôn chạy `recover_stale_publishing`); `set_scheduler_config` và `set_auto_scheduler_config` tự kích hoạt vòng scheduler khi bật `enabled: true`.
+- `src/pages/SettingsPage.jsx`, `README.md`, `SECURITY.md`, `docs/HANDOVER.md`, `e2e/README.md` — đồng bộ tài liệu theo kiến trúc module mới, Windows Credential Manager, `assetProtocol.scope`, mặc định scheduler và hướng dẫn chạy E2E mock.
+
 ## [0.4.0] - 2026-10-27 — Tạo nội dung + Ảnh AI trong một lần bấm
 
 ### Added

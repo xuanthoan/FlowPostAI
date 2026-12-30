@@ -25,7 +25,10 @@ window.__TAURI_MOCK_IMPL__ = async (cmd, args) => {
   if (cmd === 'list_schedule') return [];
   if (cmd === 'get_scheduler_config') return { selectedPageId: 'page-2' };
   if (cmd === 'list_content') {
-    return [{ id: 'c1', title: 'Bài mẫu', body: 'Nội dung từ kho', mediaIds: [], status: 'approved' }];
+    return [
+      { id: 'c1', title: 'Bài mẫu', body: 'Nội dung từ kho', mediaIds: [], status: 'approved' },
+      { id: 'c2', title: 'Câu chuyện nhân quả mỗi ngày', body: 'Nội dung nhân quả', mediaIds: [], status: 'draft' },
+    ];
   }
   if (cmd === 'list_media') {
     return Array.from({ length: 11 }, (_, i) => ({
@@ -43,6 +46,9 @@ window.__TAURI_MOCK_IMPL__ = async (cmd, args) => {
       { id: 'page-1', name: 'Sống Tích Cực' },
       { id: 'page-2', name: 'Daily Motivation' },
     ];
+  }
+  if (cmd === 'validate_facebook_token') {
+    return { id: 'me-1', name: 'Test User' };
   }
   if (cmd === 'publish_content') {
     window.__PUBLISH_ARGS__.push(args || null);
@@ -170,7 +176,7 @@ test.describe('Publish page mock E2E', () => {
 
     await expect(form.getByText(/Đã đăng thành công \(post ID: post-1\)/)).toBeVisible();
     const args: any[] = await page.evaluate(() => (window as any).__PUBLISH_ARGS__);
-    expect(args[0]).toEqual({ page_id: 'page-2', message: 'Xin chào', image_path: null, image_paths: [] });
+    expect(args[0]).toEqual({ pageId: 'page-2', message: 'Xin chào', imagePath: null, imagePaths: [] });
 
     await page.waitForTimeout(1600);
     await expect(page.getByRole('heading', { level: 1, name: 'Đăng bài' })).toBeVisible();
@@ -244,5 +250,55 @@ test.describe('Publish page mock E2E', () => {
     await modal.getByRole('button', { name: 'Đăng ngay', exact: true }).click();
     await expect(modal.getByText(/Đã đăng thành công/)).toBeVisible();
     await expect(modal).toHaveCount(0, { timeout: 4000 });
+  });
+
+  test('Settings can validate token and load pages using already saved token without re-pasting', async ({ page }) => {
+    await page.getByRole('button', { name: 'Cài đặt', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Cài đặt' })).toBeVisible();
+
+    // Input is empty while credential_status reports hasFacebookToken: true.
+    await expect(page.locator('input[type="password"]')).toHaveValue('');
+    await page.getByRole('button', { name: 'Kiểm tra', exact: true }).click();
+    await expect(page.getByText('Token hợp lệ: Test User (ID: me-1)')).toBeVisible();
+
+    const before = (await pageListCalls(page)).length;
+    await page.getByRole('button', { name: 'Tải Trang', exact: true }).click();
+    await expect(page.getByText(/Đã tải 2 Trang/)).toBeVisible();
+    await expect.poll(async () => (await pageListCalls(page)).length).toBe(before + 1);
+    const calls: any[] = await pageListCalls(page);
+    expect(calls[calls.length - 1]).toEqual({ token: '' });
+  });
+
+  test('filters content picker by title with and without Vietnamese diacritics', async ({ page }) => {
+    await openPublishPage(page);
+    const form = publishForm(page);
+    const contentButton = form.getByRole('button', { name: 'Chọn từ Kho nội dung', exact: true });
+
+    await contentButton.click();
+    const searchInput = form.getByLabel('Tìm tiêu đề bài viết');
+    await expect(searchInput).toBeVisible();
+    await expect(form.getByText('2/2')).toBeVisible();
+
+    // Accent-insensitive search matches Vietnamese title.
+    await searchInput.fill('nhan qua');
+    await expect(form.getByText('1/2')).toBeVisible();
+    await expect(form.getByRole('button', { name: /Câu chuyện nhân quả mỗi ngày/ })).toBeVisible();
+    await expect(form.getByRole('button', { name: /Bài mẫu/ })).toHaveCount(0);
+
+    // No match state.
+    await searchInput.fill('khong ton tai');
+    await expect(form.getByText('0/2')).toBeVisible();
+    await expect(form.getByText(/Không tìm thấy bài viết nào khớp/)).toBeVisible();
+
+    // Clear button restores all items, then selecting fills textarea and resets search.
+    await form.getByRole('button', { name: 'Xóa tìm kiếm', exact: true }).click();
+    await expect(searchInput).toHaveValue('');
+    await expect(form.getByText('2/2')).toBeVisible();
+
+    await searchInput.fill('nhân quả');
+    await form.getByRole('button', { name: /Câu chuyện nhân quả mỗi ngày/ }).click();
+    await expect(form.getByLabel('Nội dung bài đăng')).toHaveValue('Nội dung nhân quả');
+    await expect(searchInput).toHaveCount(0);
+    expect(await pageListCalls(page)).toHaveLength(0);
   });
 });

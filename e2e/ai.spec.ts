@@ -98,6 +98,7 @@ window.__TAURI_MOCK_IMPL__ = async (cmd, args) => {
     };
   }
   if (cmd === 'list_media') return [];
+  if (cmd === 'media_location') return 'C:\\\\Users\\\\Demo\\\\AppData\\\\Roaming\\\\vn.flowpost.desktop\\\\media';
   if (cmd === 'list_providers') {
     return Object.values(window.__PROVIDERS__).map(p => ({ ...p }));
   }
@@ -425,5 +426,28 @@ test.describe('AI generate_content E2E (real server)', () => {
     await expect(page.getByText('Nhập Tiêu đề hoặc Nội dung ở cột trái để bật nút này.')).toHaveCount(0);
     await expect(manual).toBeEnabled();
     await expect(manual).toHaveCount(1);
+  });
+
+  test('Buttons expose tooltips and Settings shows Giới thiệu tab', async ({ page }) => {
+    const navButtons = page.locator('aside.sidebar nav button');
+    const navCount = await navButtons.count();
+    expect(navCount).toBe(8);
+    for (let i = 0; i < navCount; i += 1) {
+      const title = await navButtons.nth(i).getAttribute('title');
+      expect(title && title.trim().length).toBeGreaterThan(5);
+    }
+    await expect(page.getByRole('button', { name: 'Tạo nội dung mới', exact: true })).toHaveAttribute('title', /.+/);
+
+    await page.getByRole('button', { name: 'Cài đặt', exact: true }).click();
+    const aboutTab = page.getByRole('button', { name: 'Giới thiệu', exact: true });
+    await expect(aboutTab).toBeVisible();
+    await expect(aboutTab).toHaveAttribute('title', /.+/);
+
+    await aboutTab.click();
+    await expect(page.getByRole('heading', { name: 'Giới thiệu phần mềm' })).toBeVisible();
+    await expect(page.getByText('FlowPost AI Desktop')).toBeVisible();
+    await expect(page.getByText('v0.4.0', { exact: true })).toBeVisible();
+    await expect(page.getByText('Windows Credential Manager', { exact: true })).toBeVisible();
+    await expect(page.getByText('C:\\Users\\Demo\\AppData\\Roaming\\vn.flowpost.desktop\\media')).toBeVisible();
   });
 });

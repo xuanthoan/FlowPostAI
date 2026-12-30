@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/xuanthoan/FlowPostAI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xuanthoan/FlowPostAI/actions/workflows/ci.yml)
 
-FlowPost AI là ứng dụng desktop React + Tauri để chuẩn bị nội dung Facebook. Bản hiện tại bao gồm dashboard và kho media lưu trực tiếp trên ổ cứng; media không được tải lên máy chủ bên thứ ba.
+FlowPost AI là ứng dụng desktop React + Tauri hỗ trợ chuẩn bị nội dung, sinh bài viết và ảnh minh hoạ bằng AI, quản lý kho nội dung/media, lên lịch, đăng bài lên Facebook Page và theo dõi báo cáo hiệu suất. Toàn bộ dữ liệu và kho media lưu trực tiếp trên ổ cứng; media không được tải lên máy chủ bên thứ ba.
 
 ## Yêu cầu
 
@@ -59,7 +59,7 @@ FlowPost AI dùng token do bạn tự tạo và dán vào ứng dụng. Token c�
 3. Bấm `Tải Trang` → backend gọi `GET /me/accounts?fields=id,name,access_token`, đổi User Token thành Page Token và lưu `fb_page_{id}`; frontend chỉ thấy `id/name` (`facebook.rs:list_facebook_pages`).
 4. Chọn `Trang mặc định cho Lịch`. Danh sách Trang + 5 bài gần nhất + insights 6 metric (3 bài đầu) **chỉ được tải khi bạn bấm `Tải báo cáo`** trong khung "Bài viết gần đây". Chuyển tab, mở Dashboard hoặc quay lại cửa sổ không gọi Graph. Hover `TIẾP CẬN` hiện bảng 2 cột; nếu thiếu `read_insights` thì `reach` giữ `—`.
 
-> Lưu ý lưu trữ: bản build này chưa bật backend keyring của hệ điều hành, nên secret được lưu trong `secure-credentials.json` (plaintext) tại `app_data_dir`. Cơ chế ghi keyring vẫn tồn tại và chỉ xóa bản fallback sau khi **đọc lại được** giá trị vừa ghi; giá trị cũ vẫn được đọc để migrate. Chi tiết và giới hạn: xem `SECURITY.md`.
+> Lưu ý lưu trữ: trên Windows, ứng dụng đã bật backend **Windows Credential Manager** (`keyring` feature `windows-native`) nên secret được lưu trực tiếp trong kho bảo mật hệ điều hành. File `secure-credentials.json` chỉ dùng làm fallback khi hệ điều hành không có kho bảo mật; bản fallback cũ được tự động migrate và xóa sau khi keyring **đọc lại được** giá trị vừa ghi. Chi tiết và giới hạn: xem `SECURITY.md`.
 
 ### Thay đổi hành vi gần đây
 
@@ -76,6 +76,8 @@ FlowPost AI dùng token do bạn tự tạo và dán vào ứng dụng. Token c�
 - Nếu một ảnh tải lên thất bại, bài viết không được tạo; các ảnh đã tải lên ở trạng thái chưa công bố và không được tự động xoá.
 - Lịch đăng dùng toàn bộ ảnh hợp lệ của nội dung (tối đa 10). Ảnh/video thiếu tệp, quá 10MB hoặc sai định dạng bị bỏ qua; nếu không còn ảnh hợp lệ, bài chỉ có chữ.
 - Ứng dụng không tự chống đăng trùng: nếu thao tác đăng được lặp lại (ví dụ mất phản hồi sau khi bài đã được tạo), có thể xuất hiện bài trùng; hãy kiểm tra Page trước khi đăng lại.
+- Scheduler đăng bài (`schedule`) và lịch AI tự động (`auto_schedule`) mặc định **tắt** (`enabled: false`) khi cài mới để tránh tự phát sinh traffic ngoài ý muốn; người dùng chủ động bật/tắt trong trang `Lịch đăng bài` và `Lịch AI content`.
+- Phạm vi `assetProtocol.scope` trong `src-tauri/tauri.conf.json` đã thu hẹp về `["$APPDATA/media/**"]` thay vì toàn bộ `$APPDATA/**`.
 
 > Tip: User Token ngắn hạn 1-2h nên đổi sang dài hạn 60 ngày: `GET /oauth/access_token?grant_type=fb_exchange_token&client_id={app_id}&client_secret={app_secret}&fb_exchange_token={short_token}` — chỉ cần khi bạn có `APP_ID/SECRET` (FlowPost AI không lưu, bạn tự đổi trên Graph Explorer). Khi hết hạn (`code 190`) chỉ cần tạo token mới, dán lại và `Tải Trang` lại, không cần `APP_ID/SECRET` trong app (tránh lộ secret trên desktop).
 
@@ -135,4 +137,4 @@ Thêm vào đó:
 
 Rust backend tạo thư mục `media` bên trong app data directory của hệ điều hành và lưu `media-index.json` tại cùng vị trí. Mỗi file được đổi sang UUID khi sao chép để tránh trùng tên; tên gốc, loại file, dung lượng và thời điểm nhập vẫn được giữ trong index.
 
-Token Facebook và API key OpenAI Compatible Provider được lưu trong `secure-credentials.json` (plaintext) tại `app_data_dir`; bản fallback chỉ bị xóa sau khi keyring ghi và đọc lại được giá trị vừa ghi (xem `SECURITY.md`). Không đưa token vào frontend, file index hay git. Lỗi mạng và body lỗi không phải JSON đã được scrub URL/token trước khi lưu, còn lỗi Graph dạng JSON chỉ giữ `message` của Meta (không chứa token) nên `schedule-index.json` không còn nhận token qua `lastError`; tuy nhiên file do phiên bản cũ ghi vẫn có thể còn token và cần được kiểm tra/quay vòng thủ công.
+Trên Windows, token Facebook và API key OpenAI Compatible Provider được lưu trong **Windows Credential Manager** (`service: vn.flowpost.desktop`). File `secure-credentials.json` chỉ được dùng làm fallback khi hệ điều hành không có secure store; bản fallback cũ sẽ tự động bị xóa sau khi keyring ghi và đọc lại được giá trị vừa ghi (xem `SECURITY.md`). Không đưa token vào frontend, file index hay git. Lỗi mạng và body lỗi không phải JSON đã được scrub URL/token trước khi lưu, còn lỗi Graph dạng JSON chỉ giữ `message` của Meta (không chứa token) nên `schedule-index.json` không còn nhận token qua `lastError`; tuy nhiên file do phiên bản cũ ghi vẫn có thể còn token và cần được kiểm tra/quay vòng thủ công.

@@ -10,7 +10,7 @@ Tài liệu bàn giao cho người tiếp nhận codebase FlowPost AI (phiên b�
 
 ## Điểm vào
 
-- Frontend: `src/App.jsx` — monolith ~2900 dòng (2.985 dòng tại thời điểm 0.4.0), chứa toàn bộ page/component. Khi sửa lớn nên tách dần thành module theo page (ví dụ `AI Content`, `Kho nội dung`, `Đăng bài`, `Cài đặt`, `Báo cáo`) trước khi thêm tính năng mới.
+- Frontend: `src/App.jsx` là shell điều hướng + Dashboard (~250 dòng), đã được tách module rõ ràng theo trang (`src/pages/`), component dùng chung (`src/components/`), hooks (`src/hooks/`) và tiện ích (`src/utils/format.js`).
 - Các file frontend phụ: `src/main.jsx` (mount), `src/tauri.js` (wrapper `invokeDesktop`/`isDesktop`/`localAssetUrl`), `src/providerPresets.js`, `src/reportCsv.js`, `src/styles.css`.
 - Backend: `src-tauri/src/lib.rs` — khai báo state, media command, `run()` và `generate_handler!`.
 - Module `.rs` trong `src-tauri/src/`:
@@ -78,7 +78,7 @@ Tất cả nằm dưới `app_data_dir()` của hệ điều hành (trên Window
 - `app_data_dir()/media/` — thư mục media chứa ảnh/video đã tải lên và ảnh do AI tạo; `media-index.json` nằm cùng thư mục.
 - `app_data_dir()/schedule/schedule-index.json` — lịch đăng thủ công; `schedule-config.json` cho cấu hình scheduler.
 - `app_data_dir()/image-config.json`, `image_styles.json`, `styles.json`, `topics.json` — cấu hình ảnh, phong cách ảnh, phong cách viết, chủ đề.
-- `app_data_dir()/secure-credentials.json` — fallback plaintext cho token Facebook và API key provider khi máy không có secure store. Cơ chế khớp `README.md` mục `Lưu trữ cục bộ` và `SECURITY.md`: bản fallback chỉ bị xoá sau khi keyring ghi và đọc lại được giá trị vừa ghi.
+- `app_data_dir()/secure-credentials.json` — fallback plaintext chỉ dùng khi hệ điều hành không có secure store. Trên Windows, `keyring` đã bật `windows-native` (Windows Credential Manager, service `vn.flowpost.desktop`); bản fallback cũ được tự động migrate và xóa khỏi đĩa sau khi keyring ghi và đọc lại được giá trị vừa ghi (xem `README.md` và `SECURITY.md`).
 
 ## Lệnh build & test
 
@@ -96,13 +96,19 @@ Ghi chú môi trường Windows: trên máy Windows dùng để build bản này
 
 ```
 FlowPostAI/
-├─ src/                     # frontend React
-│  ├─ App.jsx               # monolith UI (~2.985 dòng)
+├─ src/                     # frontend React (đã tách module)
+│  ├─ App.jsx               # shell điều hướng + Dashboard
 │  ├─ main.jsx
 │  ├─ tauri.js              # wrapper invokeDesktop/isDesktop/localAssetUrl
 │  ├─ providerPresets.js
 │  ├─ reportCsv.js
-│  └─ styles.css
+│  ├─ styles.css
+│  ├─ utils/                # format.js (hằng số, định dạng ngày/văn bản)
+│  ├─ hooks/                # useVisiblePolling.js, useProviderSettings.js
+│  ├─ components/           # StatCard, SuggestInput, SettingsStatus, ProvidersPanel,
+│  │                        # ScheduleModal, PublishForm, PublishModal, DashboardSchedulePanel
+│  └─ pages/                # MediaLibraryPage, SettingsPage, AiContentPage, PublishPage,
+│                           # ContentWarehousePage, SchedulePage, ReportPage, AutoSchedulePage
 ├─ src-tauri/               # backend Rust + cấu hình Tauri
 │  ├─ src/                  # 13 file .rs (xem "Điểm vào")
 │  ├─ capabilities/
@@ -145,12 +151,9 @@ FlowPostAI/
 1. Bộ cài chưa ký số → Windows SmartScreen có thể cảnh báo khi chạy lần đầu.
 2. Không có auto-updater; nâng cấp bằng cách cài đè bộ cài mới.
 3. E2E chỉ chạy ở chế độ mock (`playwright.e2e-mock.config.ts`), chưa có test với Facebook Graph thật.
-4. Guard giới hạn 10 ảnh trong `Kho nội dung` chưa có test tự động.
-5. Bài có prompt rỗng bị chặn khi tạo ảnh AI từ `Kho nội dung` (phải bấm `Sửa` để thêm prompt).
-6. `secure-credentials.json` là fallback plaintext khi máy không có secure store.
-7. Chưa test tạo ảnh với provider ảnh thật trên bản Tauri desktop.
-
-Ngoài ra: `e2e/README.md` chỉ mô tả đường real-server (`tauri-driver`, biến môi trường `E2E_API_KEY`) và chưa có hướng dẫn chạy `playwright.e2e-mock.config.ts` (mock mode, không cần server thật). Người tiếp nhận nên bổ sung mục mock vào tài liệu đó.
+4. Bài có prompt rỗng bị chặn khi tạo ảnh AI từ `Kho nội dung` (phải bấm `Sửa` để thêm prompt — giữ nguyên theo quyết định sản phẩm).
+5. `secure-credentials.json` vẫn là fallback plaintext trên môi trường không có secure store (trên Windows đã bật Windows Credential Manager `windows-native`).
+6. Chưa test tạo ảnh với provider ảnh thật trên bản Tauri desktop.
 
 ## Cách thêm một IPC command
 

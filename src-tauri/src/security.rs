@@ -7,6 +7,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 const SERVICE: &str = "vn.flowpost.desktop";
 const FB_KEY: &str = "facebook_token";
+const FB_PAGE_PREFIX: &str = "fb_page_";
 
 fn entry_for(key: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, key).map_err(|e| e.to_string())
@@ -63,6 +64,12 @@ fn read_fallback_map(path: &Path) -> HashMap<String, String> {
 }
 
 fn write_fallback_map(path: &Path, map: &HashMap<String, String>) -> Result<(), String> {
+    if map.is_empty() {
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -247,8 +254,93 @@ pub fn set_facebook_token(app: AppHandle, token: String) -> Result<(), String> {
     set_secret_hybrid(Some(&app), FB_KEY, &token)
 }
 
+fn cached_pages_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_FALLBACK_DIR.with(|d| d.borrow().clone()) {
+        return Ok(dir.join("fb-pages-cache.json"));
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?;
+    Ok(dir.join("fb-pages-cache.json"))
+}
+
+fn read_cached_page_ids(path: &Path) -> Vec<String> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    let contents = fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&contents).unwrap_or_default()
+}
+
+fn write_cached_page_ids(path: &Path, ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() {
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(ids).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Ghi lại danh sách Page ID (chỉ chứa ID số, KHÔNG chứa token) để khi xóa
+/// Facebook Token có thể dọn sạch toàn bộ `fb_page_{id}` đã cache.
+pub fn record_cached_page_ids<R: Runtime>(app: &AppHandle<R>, page_ids: &[String]) {
+    let Ok(path) = cached_pages_path(app) else {
+        return;
+    };
+    let mut existing = read_cached_page_ids(&path);
+    let mut changed = false;
+    for raw in page_ids {
+        let id = raw.trim();
+        if !id.is_empty() && !existing.iter().any(|x| x == id) {
+            existing.push(id.to_string());
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = write_cached_page_ids(&path, &existing);
+    }
+}
+
+/// Xóa toàn bộ Page Token `fb_page_{id}` đã cache trong keyring và file fallback.
+pub fn clear_cached_page_tokens<R: Runtime>(app: &AppHandle<R>) {
+    if let Ok(path) = cached_pages_path(app) {
+        for id in read_cached_page_ids(&path) {
+            let key = format!("{}{}", FB_PAGE_PREFIX, id);
+            let _ = delete_secret_hybrid(Some(app), &key);
+        }
+        let _ = write_cached_page_ids(&path, &[]);
+    }
+    if let Ok(fb_path) = fallback_path(app) {
+        if fb_path.exists() {
+            let mut map = read_fallback_map(&fb_path);
+            let page_keys: Vec<String> = map
+                .keys()
+                .filter(|k| k.starts_with(FB_PAGE_PREFIX))
+                .cloned()
+                .collect();
+            if !page_keys.is_empty() {
+                for key in &page_keys {
+                    let _ = delete_secret_hybrid(Some(app), key);
+                    map.remove(key);
+                }
+                let _ = write_fallback_map(&fb_path, &map);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn delete_facebook_token(app: AppHandle) -> Result<(), String> {
+    clear_cached_page_tokens(&app);
     delete_secret_hybrid(Some(&app), FB_KEY)
 }
 
@@ -402,5 +494,97 @@ mod tests {
     fn test_should_not_scrub_fallback_when_values_differ() {
         assert!(!should_scrub_fallback("keyring-value", "fallback-value"));
         assert!(!should_scrub_fallback("keyring-value", ""));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_keyring_stores_without_plaintext_fallback() {
+        let dir = unique_temp_dir("flowpost_win_keyring_no_fallback");
+        TEST_FALLBACK_DIR.with(|d| *d.borrow_mut() = Some(dir.clone()));
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let key = format!("__test_win_keyring_{}", uuid::Uuid::new_v4());
+
+        set_secret_hybrid(Some(&handle), &key, "win_secret_abc").unwrap();
+        assert_eq!(
+            get_secret_hybrid(Some(&handle), &key).unwrap(),
+            Some("win_secret_abc".to_string())
+        );
+        assert_eq!(
+            get_fallback_at(&dir, &key).unwrap(),
+            None,
+            "Windows Credential Manager must hold the secret without plaintext fallback"
+        );
+        assert!(
+            !fallback_path_for_test(&dir).exists(),
+            "plaintext fallback file should not be created when Windows keyring succeeds"
+        );
+
+        delete_secret_hybrid(Some(&handle), &key).unwrap();
+        assert_eq!(get_secret_hybrid(Some(&handle), &key).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        TEST_FALLBACK_DIR.with(|d| *d.borrow_mut() = None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_keyring_migrates_and_removes_fallback() {
+        let dir = unique_temp_dir("flowpost_win_keyring_migrate");
+        TEST_FALLBACK_DIR.with(|d| *d.borrow_mut() = Some(dir.clone()));
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let key = format!("__test_win_migrate_{}", uuid::Uuid::new_v4());
+        let _ = delete_secret_hybrid(Some(&handle), &key);
+
+        set_fallback_at(&dir, &key, "legacy_plaintext_secret").unwrap();
+        assert!(fallback_path_for_test(&dir).exists());
+
+        assert_eq!(
+            get_secret_hybrid(Some(&handle), &key).unwrap(),
+            Some("legacy_plaintext_secret".to_string())
+        );
+        assert_eq!(
+            get_fallback_at(&dir, &key).unwrap(),
+            None,
+            "migrated key should be scrubbed from plaintext fallback"
+        );
+        assert!(
+            !fallback_path_for_test(&dir).exists(),
+            "empty fallback file should be deleted after last key migrates"
+        );
+        assert_eq!(
+            get_secret_hybrid(Some(&handle), &key).unwrap(),
+            Some("legacy_plaintext_secret".to_string())
+        );
+
+        delete_secret_hybrid(Some(&handle), &key).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        TEST_FALLBACK_DIR.with(|d| *d.borrow_mut() = None);
+    }
+
+    #[test]
+    fn test_clear_cached_page_tokens_removes_all_page_keys_and_index() {
+        let dir = unique_temp_dir("flowpost_clear_page_tokens");
+        TEST_FALLBACK_DIR.with(|d| *d.borrow_mut() = Some(dir.clone()));
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let p1 = format!("9991{}", std::process::id());
+        let p2 = format!("9992{}", std::process::id());
+        let k1 = format!("{}{}", FB_PAGE_PREFIX, p1);
+        let k2 = format!("{}{}", FB_PAGE_PREFIX, p2);
+
+        set_secret_hybrid(Some(&handle), &k1, "page_tok_1").unwrap();
+        set_secret_hybrid(Some(&handle), &k2, "page_tok_2").unwrap();
+        record_cached_page_ids(&handle, &[p1.clone(), p2.clone()]);
+        assert!(dir.join("fb-pages-cache.json").exists());
+
+        clear_cached_page_tokens(&handle);
+
+        assert_eq!(get_secret_hybrid(Some(&handle), &k1).unwrap(), None);
+        assert_eq!(get_secret_hybrid(Some(&handle), &k2).unwrap(), None);
+        assert!(!dir.join("fb-pages-cache.json").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        TEST_FALLBACK_DIR.with(|d| *d.borrow_mut() = None);
     }
 }

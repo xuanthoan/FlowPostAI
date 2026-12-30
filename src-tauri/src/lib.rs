@@ -607,8 +607,8 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let _ = schedule::start_scheduler(handle.clone()).await;
-                let _ = auto_schedule::start_auto_scheduler(handle);
+                let _ = schedule::start_scheduler_if_enabled(handle.clone()).await;
+                let _ = auto_schedule::start_auto_scheduler_if_enabled(handle);
             });
             Ok(())
         })

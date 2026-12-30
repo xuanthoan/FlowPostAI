@@ -4,15 +4,16 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| `dev` (0.2.x) | :white_check_mark: |
+| `dev` (0.4.x) | :white_check_mark: |
 | `main`  | :white_check_mark: |
 
 ## Lưu trữ secret
 
-- Secret (Facebook User/Page token, API key của provider) hiện được lưu trong file fallback `secure-credentials.json` tại `app_data_dir` (Windows: `%APPDATA%\vn.flowpost.desktop`), dạng plaintext, quyền truy cập theo user đang chạy app. Bản build này **chưa bật backend keyring gốc** của hệ điều hành; khi được bật, secret sẽ dùng Windows Credential Manager (`service: vn.flowpost.desktop`, key `facebook_token`, `fb_page_{id}`, `ai_provider_{id}_key`).
-- **Chính sách hiện tại:** `security.rs:set_secret_hybrid` thử ghi keyring trước, nhưng chỉ coi là thành công khi **đọc lại được** giá trị vừa ghi bằng một `Entry` mới. Nếu không đọc lại được (ví dụ build chưa có backend nền tảng), giá trị được ghi vào fallback plaintext và fallback được giữ lại; chỉ khi keyring ghi và đọc lại thành công thì bản fallback của key đó mới được xóa (best-effort). Nhờ vậy không còn trường hợp ghi keyring "thành công" giả rồi xóa mất bản fallback.
+- Secret (Facebook User/Page token, API key của provider) trên Windows được lưu trong **Windows Credential Manager** (`service: vn.flowpost.desktop`, key `facebook_token`, `fb_page_{id}`, `ai_provider_{id}_key`) thông qua `keyring` với feature `windows-native`. File `secure-credentials.json` tại `app_data_dir` (Windows: `%APPDATA%\vn.flowpost.desktop`) chỉ là fallback plaintext khi hệ điều hành không có kho bảo mật gốc.
+- **Chính sách hiện tại:** `security.rs:set_secret_hybrid` thử ghi keyring trước, nhưng chỉ coi là thành công khi **đọc lại được** giá trị vừa ghi bằng một `Entry` mới. Nếu không đọc lại được (ví dụ môi trường không có backend nền tảng), giá trị được ghi vào fallback plaintext và fallback được giữ lại; khi keyring ghi và đọc lại thành công thì bản fallback của key đó bị xóa (và nếu file fallback không còn key nào thì file `secure-credentials.json` cũng được xóa khỏi đĩa). Nhờ vậy không còn trường hợp ghi keyring "thành công" giả rồi xóa mất bản fallback.
 - Giá trị cũ vẫn được đọc: `get_secret_hybrid` đọc keyring trước, chỉ dùng fallback khi keyring `NoEntry` hoặc lỗi nền tảng. Khi keyring `NoEntry` mà fallback còn giá trị, ứng dụng thử migrate sang keyring bằng cùng quy tắc read-back rồi mới xóa fallback; nếu đọc keyring thành công và fallback trùng giá trị thì fallback được xóa, nếu khác giá trị thì giữ nguyên (không ghi đè keyring).
-- Hệ quả: khi keyring hỏng hoàn toàn, fallback vẫn có thể tồn tại và bất kỳ tiến trình nào chạy dưới cùng user OS, cùng công cụ backup, EDR/AV đều có thể đọc file đó. File không được mã hóa thêm. Máy đã chạy bản cũ vẫn có thể còn bản sao plaintext cho tới lần ghi/đọc kế tiếp — nên kiểm tra và quay vòng token nếu nghi ngờ.
+- Hệ quả: nếu chạy trên môi trường không có keyring (hoặc keyring hỏng), fallback vẫn có thể tồn tại và bất kỳ tiến trình nào chạy dưới cùng user OS, công cụ backup, EDR/AV đều có thể đọc file đó. Máy từng chạy bản cũ chưa bật `windows-native` sẽ tự động migrate khi đọc/ghi key kế tiếp — vẫn nên kiểm tra và quay vòng token nếu nghi ngờ.
+- `assetProtocol.scope` trong `src-tauri/tauri.conf.json` được thu hẹp về `["$APPDATA/media/**"]` để webview chỉ truy cập tệp trong thư mục media, không bao trùm các file cấu hình hay `secure-credentials.json` ở thư mục gốc `app_data_dir`.
 - Các lệnh trạng thái `credential_status` / `get_active_provider.hasApiKey` chỉ cho biết đã có secret hay chưa, không trả giá trị. Lệnh `get_facebook_token` đã bị xóa; frontend không còn API nào trả token thô.
 - `facebook.rs:list_facebook_pages` cache Page token vào keyring `fb_page_{id}` và không trả về `PageInfo` có `access_token`.
 - Mọi request Graph dùng header `Authorization: Bearer`; token không còn nằm trong URL, form body hay multipart body.

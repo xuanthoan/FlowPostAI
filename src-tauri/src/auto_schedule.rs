@@ -51,7 +51,7 @@ pub struct AutoSchedulerConfig {
 
 impl Default for AutoSchedulerConfig {
     fn default() -> Self {
-        Self { interval_seconds: 60, enabled: true }
+        Self { interval_seconds: 60, enabled: false }
     }
 }
 
@@ -310,6 +310,9 @@ pub fn set_auto_scheduler_config(app: AppHandle, config: AutoSchedulerConfig) ->
         return Err("Khoảng kiểm tra phải từ 1 đến 3600 giây".into());
     }
     write_config(&app, &config)?;
+    if config.enabled {
+        let _ = start_auto_scheduler(app);
+    }
     Ok(config)
 }
 
@@ -356,6 +359,14 @@ pub fn start_auto_scheduler<R: Runtime>(app: AppHandle<R>) -> Result<(), String>
         let _ = start_auto_scheduler_impl(app_clone).await;
     });
     Ok(())
+}
+
+pub fn start_auto_scheduler_if_enabled<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    let config = read_config(&app)?;
+    if !config.enabled {
+        return Ok(());
+    }
+    start_auto_scheduler(app)
 }
 
 async fn process_due<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -473,5 +484,12 @@ mod tests {
     fn test_normalize_style_value_trims_unknown_raw() {
         let styles: Vec<Style> = Vec::new();
         assert_eq!(normalize_style_value(&styles, "  unknown-id  "), "unknown-id");
+    }
+
+    #[test]
+    fn test_auto_scheduler_config_default_is_disabled() {
+        let config = AutoSchedulerConfig::default();
+        assert!(!config.enabled);
+        assert_eq!(config.interval_seconds, 60);
     }
 }

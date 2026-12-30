@@ -21,6 +21,16 @@ const PHOTO_UPLOAD_TIMEOUT_SECS: u64 = 30;
 const FEED_TIMEOUT_SECS: u64 = 30;
 pub const REPORT_PAGE_LIMIT: u32 = 100;
 pub const REPORT_MAX_PAGES: usize = 20;
+const PAGES_PAGE_LIMIT: &str = "100";
+const PAGES_MAX_PAGES: usize = 10;
+const INSIGHTS_METRICS: [&str; 6] = [
+    "post_impressions",
+    "post_impressions_unique",
+    "post_engaged_users",
+    "post_clicks",
+    "post_reactions_by_type_total",
+    "post_video_views",
+];
 const REPORT_FIELDS: &str =
     "id,message,created_time,permalink_url,likes.summary(true),comments.summary(true),shares";
 
@@ -203,7 +213,7 @@ fn graph_failure_from_response(
 }
 
 fn graph_base() -> String {
-    "https://graph.facebook.com/v19.0".to_string()
+    "https://graph.facebook.com/v22.0".to_string()
 }
 
 fn page_token_key(page_id: &str) -> String {
@@ -338,8 +348,21 @@ async fn validate_token_with(base: &str, token: &str) -> Result<MeResponse, Grap
 }
 
 #[tauri::command]
-pub async fn validate_facebook_token(token: String) -> Result<MeResponse, String> {
+pub async fn validate_facebook_token<R: Runtime>(
+    app: AppHandle<R>,
+    token: String,
+) -> Result<MeResponse, String> {
     let token = token.trim().to_string();
+    let token = if token.is_empty() {
+        crate::security::get_secret_hybrid(Some(&app), "facebook_token")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    } else {
+        token
+    };
     if token.is_empty() {
         return Err("Vui lòng nhập Facebook Token".into());
     }
@@ -355,41 +378,84 @@ fn should_write_page_token(existing: Option<&str>, incoming: &str) -> bool {
     existing != Some(incoming)
 }
 
+fn is_page_token_accounts_error(failure: &GraphFailure) -> bool {
+    failure.code == Some(100)
+        && (failure.message.contains("nonexisting field (accounts)")
+            || failure.message.contains("node type (Page)"))
+}
+
 async fn list_pages_with(base: &str, token: &str) -> Result<Vec<PageAccount>, GraphFailure> {
-    let resp = graph_client()
-        .get(format!("{}/me/accounts", base))
-        .query(&[("fields", "id,name,access_token")])
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(network_failure)?;
-    let status = resp.status().as_u16();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.map_err(body_read_failure)?;
-    if !(200..300).contains(&status) {
-        return Err(graph_failure_from_response(status, &headers, &body));
-    }
-    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
-        GraphFailure::local(
-            GraphFailureKind::Other,
-            "Phản hồi Graph API không hợp lệ".to_string(),
-        )
-    })?;
-    let mut pages = Vec::new();
-    if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
-        for raw in arr {
-            if let (Some(id), Some(name), Some(at)) = (
-                raw.get("id").and_then(|x| x.as_str()),
-                raw.get("name").and_then(|x| x.as_str()),
-                raw.get("access_token").and_then(|x| x.as_str()),
-            ) {
-                pages.push(PageAccount {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    access_token: at.to_string(),
-                });
+    let mut pages: Vec<PageAccount> = Vec::new();
+    let mut after: Option<String> = None;
+    let mut requests = 0usize;
+
+    loop {
+        if requests >= PAGES_MAX_PAGES {
+            break;
+        }
+        requests += 1;
+        let mut params = vec![
+            ("fields", "id,name,access_token".to_string()),
+            ("limit", PAGES_PAGE_LIMIT.to_string()),
+        ];
+        if let Some(cursor) = after.as_deref() {
+            params.push(("after", cursor.to_string()));
+        }
+        let resp = graph_client()
+            .get(format!("{}/me/accounts", base))
+            .query(&params)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(network_failure)?;
+        let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
+        let body = resp.text().await.map_err(body_read_failure)?;
+        if !(200..300).contains(&status) {
+            let failure = graph_failure_from_response(status, &headers, &body);
+            // Nếu người dùng dán trực tiếp Page Access Token, `/me/accounts` trả
+            // code 100 "nonexisting field (accounts) on node type (Page)".
+            // Fallback sang `/me?fields=id,name` để lấy chính Trang đó.
+            if requests == 1 && is_page_token_accounts_error(&failure) {
+                let me = validate_token_with(base, token).await?;
+                return Ok(vec![PageAccount {
+                    id: me.id,
+                    name: me.name,
+                    access_token: token.to_string(),
+                }]);
+            }
+            return Err(failure);
+        }
+        let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+            GraphFailure::local(
+                GraphFailureKind::Other,
+                "Phản hồi Graph API không hợp lệ".to_string(),
+            )
+        })?;
+        if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+            for raw in arr {
+                if let (Some(id), Some(name), Some(at)) = (
+                    raw.get("id").and_then(|x| x.as_str()),
+                    raw.get("name").and_then(|x| x.as_str()),
+                    raw.get("access_token").and_then(|x| x.as_str()),
+                ) {
+                    if !pages.iter().any(|existing| existing.id == id) {
+                        pages.push(PageAccount {
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            access_token: at.to_string(),
+                        });
+                    }
+                }
             }
         }
+        let Some(next_cursor) = report_cursor(&v) else {
+            break;
+        };
+        if after.as_deref() == Some(next_cursor.as_str()) {
+            break;
+        }
+        after = Some(next_cursor);
     }
     Ok(pages)
 }
@@ -416,6 +482,7 @@ pub async fn list_facebook_pages<R: Runtime>(app: AppHandle<R>, token: String) -
         .await
         .map_err(|e| e.to_string())?;
     let mut pages = Vec::new();
+    let mut cached_ids = Vec::new();
     for account in accounts {
         let key = page_token_key(&account.id);
         let current = crate::security::get_secret_hybrid(Some(&app), &key).ok().flatten();
@@ -424,11 +491,13 @@ pub async fn list_facebook_pages<R: Runtime>(app: AppHandle<R>, token: String) -
         {
             let _ = crate::security::set_secret_hybrid(Some(&app), &key, &account.access_token);
         }
+        cached_ids.push(account.id.clone());
         pages.push(PageInfo {
             id: account.id,
             name: account.name,
         });
     }
+    crate::security::record_cached_page_ids(&app, &cached_ids);
     Ok(pages)
 }
 
@@ -1208,15 +1277,14 @@ pub async fn get_page_report_range<R: Runtime>(
     .map_err(|e| report_error_message(&e))
 }
 
-async fn insights_with(
+async fn fetch_insights_metrics(
     base: &str,
     token: &str,
     post_id: &str,
+    metrics: &str,
 ) -> Result<serde_json::Value, GraphFailure> {
-    split_post_id(post_id).map_err(|e| GraphFailure::local(GraphFailureKind::InvalidParam, e))?;
-    let metrics = "post_impressions,post_impressions_unique,post_engaged_users,post_clicks,post_reactions_by_type_total,post_video_views";
     let resp = graph_client()
-        .get(format!("{}/{}/insights", base, post_id.trim()))
+        .get(format!("{}/{}/insights", base, post_id))
         .query(&[("metric", metrics)])
         .bearer_auth(token)
         .send()
@@ -1229,6 +1297,43 @@ async fn insights_with(
         parse_json_response(&body)
     } else {
         Err(graph_failure_from_response(status, &headers, &body))
+    }
+}
+
+async fn insights_with(
+    base: &str,
+    token: &str,
+    post_id: &str,
+) -> Result<serde_json::Value, GraphFailure> {
+    split_post_id(post_id).map_err(|e| GraphFailure::local(GraphFailureKind::InvalidParam, e))?;
+    let trimmed = post_id.trim();
+    let batch = INSIGHTS_METRICS.join(",");
+    match fetch_insights_metrics(base, token, trimmed, &batch).await {
+        Ok(value) => Ok(value),
+        Err(err) if err.kind == GraphFailureKind::InvalidParam && err.code == Some(100) => {
+            // Một số metric cũ (như post_engaged_users/post_video_views trên bài không phải video)
+            // có thể bị Meta từ chối với code 100. Fallback hỏi từng metric để giữ các metric hợp lệ.
+            let mut collected: Vec<serde_json::Value> = Vec::new();
+            for metric in INSIGHTS_METRICS {
+                match fetch_insights_metrics(base, token, trimmed, metric).await {
+                    Ok(val) => {
+                        if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
+                            collected.extend(arr.iter().cloned());
+                        }
+                    }
+                    Err(single_err) if single_err.kind == GraphFailureKind::InvalidParam => {
+                        continue;
+                    }
+                    Err(fatal_err) => return Err(fatal_err),
+                }
+            }
+            if collected.is_empty() {
+                Err(err)
+            } else {
+                Ok(serde_json::json!({ "data": collected }))
+            }
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -2552,5 +2657,148 @@ mod tests {
         assert_eq!(report.post_count, 2);
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
+    }
+
+    #[test]
+    fn graph_base_uses_v22() {
+        assert_eq!(graph_base(), "https://graph.facebook.com/v22.0");
+    }
+
+    #[tokio::test]
+    async fn list_pages_paginates_with_after_cursor() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me/accounts"))
+            .and(query_param("limit", "100"))
+            .and(query_param_is_missing("after"))
+            .and(header("Authorization", "Bearer user-tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": "101", "name": "Page 1", "access_token": "tok-1"}],
+                "paging": { "cursors": { "after": "cursor-2" } }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me/accounts"))
+            .and(query_param("limit", "100"))
+            .and(query_param("after", "cursor-2"))
+            .and(header("Authorization", "Bearer user-tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"id": "101", "name": "Page 1 dup", "access_token": "tok-1"},
+                    {"id": "102", "name": "Page 2", "access_token": "tok-2"}
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let pages = list_pages_with(server.uri().as_str(), "user-tok")
+            .await
+            .unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].id, "101");
+        assert_eq!(pages[1].id, "102");
+        assert_eq!(pages[1].access_token, "tok-2");
+    }
+
+    #[tokio::test]
+    async fn list_pages_falls_back_to_me_for_page_access_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me/accounts"))
+            .and(header("Authorization", "Bearer page-direct-tok"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {
+                    "message": "(#100) Tried accessing nonexisting field (accounts) on node type (Page)",
+                    "type": "OAuthException",
+                    "code": 100
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .and(query_param("fields", "id,name"))
+            .and(header("Authorization", "Bearer page-direct-tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "555666",
+                "name": "Trang Chạy Trực Tiếp"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let pages = list_pages_with(server.uri().as_str(), "page-direct-tok")
+            .await
+            .unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].id, "555666");
+        assert_eq!(pages[0].name, "Trang Chạy Trực Tiếp");
+        assert_eq!(pages[0].access_token, "page-direct-tok");
+    }
+
+    #[tokio::test]
+    async fn insights_falls_back_per_metric_when_batch_has_deprecated_metric() {
+        let server = MockServer::start().await;
+        let batch = INSIGHTS_METRICS.join(",");
+        Mock::given(method("GET"))
+            .and(path("/123_456/insights"))
+            .and(query_param("metric", batch.as_str()))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {
+                    "message": "(#100) The value must be a valid insights metric",
+                    "type": "OAuthException",
+                    "code": 100
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/123_456/insights"))
+            .and(query_param("metric", "post_impressions_unique"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"name": "post_impressions_unique", "values": [{"value": 88}]}]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/123_456/insights"))
+            .and(query_param("metric", "post_reactions_by_type_total"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"name": "post_reactions_by_type_total", "values": [{"value": {"like": 5}}]}]
+            })))
+            .mount(&server)
+            .await;
+        for unsupported in [
+            "post_impressions",
+            "post_engaged_users",
+            "post_clicks",
+            "post_video_views",
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/123_456/insights"))
+                .and(query_param("metric", unsupported))
+                .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "error": {
+                        "message": "(#100) The value must be a valid insights metric",
+                        "type": "OAuthException",
+                        "code": 100
+                    }
+                })))
+                .mount(&server)
+                .await;
+        }
+
+        let value = insights_with(server.uri().as_str(), "test-token", "123_456")
+            .await
+            .unwrap();
+        let data = value.get("data").and_then(|d| d.as_array()).unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0]["name"], "post_impressions_unique");
+        assert_eq!(data[1]["name"], "post_reactions_by_type_total");
     }
 }

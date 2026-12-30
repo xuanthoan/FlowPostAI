@@ -102,7 +102,7 @@ pub struct SchedulerConfig {
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
-        Self { interval_seconds: 30, enabled: true, selected_page_id: None }
+        Self { interval_seconds: 30, enabled: false, selected_page_id: None }
     }
 }
 
@@ -354,12 +354,7 @@ pub fn retry_schedule(app: AppHandle, schedule_id: String) -> Result<ScheduleIte
     Ok(updated)
 }
 
-#[tauri::command]
-pub async fn start_scheduler(app: AppHandle) -> Result<(), String> {
-    let mut config = read_scheduler_config(&app)?;
-    config.enabled = true;
-    write_scheduler_config(&app, &config)?;
-
+fn spawn_scheduler_loop(app: AppHandle, initial_interval_seconds: u64) -> Result<(), String> {
     // Dedupe: nếu đã running thì không spawn thêm (và bỏ qua recovery).
     if SCHEDULER_RUNNING.load(Ordering::SeqCst) {
         return Ok(());
@@ -372,7 +367,7 @@ pub async fn start_scheduler(app: AppHandle) -> Result<(), String> {
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut interval_secs = config.interval_seconds.max(MIN_SCHEDULER_INTERVAL_SECS);
+        let mut interval_secs = initial_interval_seconds.max(MIN_SCHEDULER_INTERVAL_SECS);
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut paused_until: Option<DateTime<Utc>> = None;
@@ -412,6 +407,25 @@ pub async fn start_scheduler(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Gọi lúc khởi động app: luôn phục hồi item kẹt `Publishing`, và chỉ chạy vòng
+/// scheduler nếu người dùng đã chủ động bật (`enabled: true`).
+pub async fn start_scheduler_if_enabled(app: AppHandle) -> Result<(), String> {
+    let config = read_scheduler_config(&app)?;
+    if !config.enabled {
+        let _ = recover_stale_publishing(&app);
+        return Ok(());
+    }
+    spawn_scheduler_loop(app, config.interval_seconds)
+}
+
+#[tauri::command]
+pub async fn start_scheduler(app: AppHandle) -> Result<(), String> {
+    let mut config = read_scheduler_config(&app)?;
+    config.enabled = true;
+    write_scheduler_config(&app, &config)?;
+    spawn_scheduler_loop(app, config.interval_seconds)
+}
+
 /// Chuyển mọi item đang Publishing (do app dừng giữa chừng) sang Failed.
 /// KHÔNG tự đăng lại để tránh đăng trùng.
 pub fn recover_stale_publishing(app: &AppHandle) -> Result<usize, String> {
@@ -441,7 +455,11 @@ pub fn set_scheduler_config(app: AppHandle, config: SchedulerConfig) -> Result<(
     if config.interval_seconds == 0 || config.interval_seconds > 3600 {
         return Err("Khoảng kiểm tra phải từ 1 đến 3600 giây".into());
     }
-    write_scheduler_config(&app, &config)
+    write_scheduler_config(&app, &config)?;
+    if config.enabled {
+        let _ = spawn_scheduler_loop(app, config.interval_seconds);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1243,5 +1261,13 @@ mod tests {
             .map(|i| candidate(&format!("ok{}.png", i), true, true, Some(1024)))
             .collect();
         assert_eq!(select_publishable_images(&candidates).len(), 12);
+    }
+
+    #[test]
+    fn test_scheduler_config_default_is_disabled() {
+        let config = SchedulerConfig::default();
+        assert!(!config.enabled);
+        assert_eq!(config.interval_seconds, 30);
+        assert!(config.selected_page_id.is_none());
     }
 }
