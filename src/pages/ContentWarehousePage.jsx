@@ -122,6 +122,27 @@ export function ContentWarehousePage({ resolveStyleName }) {
     try { await invokeDesktop('update_content_status', { id, status: 'approved' }); await refresh() } catch (e) { setErr(String(e)) }
   }
 
+  const removeAttachedMedia = async (item, mediaId) => {
+    if (!desktop || busy || imageBusy) return
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await invokeDesktop('update_content', {
+        payload: {
+          contentId: item.id,
+          title: item.title || '',
+          body: item.body || '',
+          prompt: item.prompt || '',
+          style: item.style,
+          customStyle: item.customStyle ?? null,
+          topic: item.topic ?? null,
+          mediaIds: (item.mediaIds || []).filter(id => id !== mediaId),
+        },
+      })
+      await refresh()
+      setMsg('Đã gỡ ảnh khỏi bài viết')
+    } catch (e) { setErr(String(e)) } finally { setBusy(false) }
+  }
+
   const startImage = (it) => {
     if (!desktop || imageBusy) return
     setErr(''); setMsg('')
@@ -236,17 +257,12 @@ export function ContentWarehousePage({ resolveStyleName }) {
         </div>
       {attachedMedia(it).length > 0 && (
         <div style={{display:'flex', gap:6, flexWrap:'wrap', marginTop:2}}>
-          {attachedMedia(it).slice(0, 4).map(m => m.mediaType === 'video' ? (
-            <div key={m.id} title={m.name} className="warehouse-media-thumbnail">
-              <video src={m.url} muted preload="metadata" playsInline />
-              <span style={{position:'absolute', left:4, bottom:4, background:'#000000cc', color:'#fff', borderRadius:4, padding:'2px 5px', fontSize:10, fontWeight:700, lineHeight:1}}>▶</span>
-            </div>
-          ) : (
-            <button type="button" key={m.id} className="warehouse-media-thumbnail"
-              title={m.name} aria-label={`Xem ảnh ${m.name}`} aria-haspopup="dialog" onClick={() => openImagePreview(it, m)}>
-              <img src={m.url} alt="" loading="lazy" />
+          {attachedMedia(it).slice(0, 4).map(m => <div key={m.id} title={m.name} className="warehouse-media-thumbnail">
+            <button type="button" className="warehouse-media-thumbnail-preview" aria-label={`Xem ${m.mediaType === 'video' ? 'video' : 'ảnh'} ${m.name}`} aria-haspopup={m.mediaType === 'image' ? 'dialog' : undefined} onClick={() => m.mediaType === 'image' && openImagePreview(it, m)}>
+              {m.mediaType === 'video' ? <><video src={m.url} muted preload="metadata" playsInline /><span style={{position:'absolute', left:4, bottom:4, background:'#000000cc', color:'#fff', borderRadius:4, padding:'2px 5px', fontSize:10, fontWeight:700, lineHeight:1}}>▶</span></> : <img src={m.url} alt="" loading="lazy" />}
             </button>
-          ))}
+            <button type="button" className="warehouse-media-remove" aria-label={`Gỡ ${m.name} khỏi bài viết`} title={`Gỡ ${m.name} khỏi bài viết`} onClick={() => removeAttachedMedia(it, m.id)} disabled={busy || imageBusy}>×</button>
+          </div>)}
           {attachedMedia(it).length > 4 && (
             <div style={{width:56, height:56, borderRadius:6, background:'#eee', display:'flex', alignItems:'center', justifyContent:'center', fontSize:12, fontWeight:700, color:'#555', flexShrink:0}}>
               +{attachedMedia(it).length - 4}

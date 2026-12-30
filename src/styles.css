@@ -130,6 +130,11 @@ main{margin-left:250px;flex:1;min-width:0}header{height:74px;background:#fff;bor
   height: 100%;
   object-fit: cover;
 }
+.warehouse-media-thumbnail-preview { position:absolute; inset:0; width:100%; height:100%; border:0; padding:0; background:transparent; cursor:zoom-in; }
+.warehouse-media-thumbnail-preview > :is(img, video) { display:block; width:100%; height:100%; object-fit:cover; }
+.warehouse-media-remove { position:absolute; top:2px; right:2px; z-index:1; width:18px; height:18px; border:0; border-radius:50%; padding:0; background:#25232dcc; color:#fff; font-size:15px; line-height:17px; cursor:pointer; }
+.warehouse-media-remove:hover { background:#b55041; }
+.warehouse-media-remove:disabled { opacity:.5; cursor:not-allowed; }
 button.warehouse-media-thumbnail { cursor: zoom-in; }
 .warehouse-media-thumbnail:focus-visible {
   outline: 2px solid #6558d6;
