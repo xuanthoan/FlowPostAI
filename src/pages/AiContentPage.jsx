@@ -118,6 +118,9 @@ export function AiContentPage() {
       if (selectedTopicId && !list.some(t => t.id === selectedTopicId)) {
         setSelectedTopicId('')
         window.localStorage.removeItem(LAST_TOPIC_KEY)
+      } else if (selectedTopicId) {
+        const lastTopic = list.find(t => t.id === selectedTopicId)
+        if (lastTopic) setPrompt(current => current.trim() ? current : lastTopic.template)
       }
     } catch (e) { setErr(String(e)) }
   }
@@ -354,7 +357,8 @@ export function AiContentPage() {
     try {
       await invokeDesktop('save_content', { payload: { title, body, prompt, style: styleDraft.name.trim(), customStyle: null, mediaIds, topic: (topics.find(t => t.id === selectedTopicId)?.name) || null } })
       setMsg('Đã lưu vào Kho nội dung')
-      setPrompt(''); setTitle(''); setBody(''); setMediaIds([]); setFreePrompt(''); setPromptUsed('')
+      const lastTopic = topics.find(t => t.id === selectedTopicId)
+      setPrompt(lastTopic ? lastTopic.template : ''); setTitle(''); setBody(''); setMediaIds([]); setFreePrompt(''); setPromptUsed('')
       setImageResult(null); setImageErr('')
     } catch (e) { setErr(String(e)) } finally { setBusy(false) }
   }
