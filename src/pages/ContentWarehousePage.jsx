@@ -32,6 +32,7 @@ export function ContentWarehousePage({ resolveStyleName }) {
   const [imageStyleId, setImageStyleId] = useState('')
   const [imageBusyId, setImageBusyId] = useState(null)
   const [imageConfirm, setImageConfirm] = useState(null)
+  const [removeConfirm, setRemoveConfirm] = useState(null)
   const imagePreviewDialog = useRef(null)
   const [preview, setPreview] = useState(null)
   const previewImage = preview?.images[preview.index]
@@ -113,6 +114,13 @@ export function ContentWarehousePage({ resolveStyleName }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [imageConfirm, imageBusyId])
+
+  useEffect(() => {
+    if (!removeConfirm) return undefined
+    const onKey = (event) => { if (event.key === 'Escape' && !busy) setRemoveConfirm(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [removeConfirm, busy])
 
   const remove = async (id) => {
     if (!window.confirm('Xóa nội dung này?')) return
@@ -261,7 +269,7 @@ export function ContentWarehousePage({ resolveStyleName }) {
             <button type="button" className="warehouse-media-thumbnail-preview" aria-label={`Xem ${m.mediaType === 'video' ? 'video' : 'ảnh'} ${m.name}`} aria-haspopup={m.mediaType === 'image' ? 'dialog' : undefined} onClick={() => m.mediaType === 'image' && openImagePreview(it, m)}>
               {m.mediaType === 'video' ? <><video src={m.url} muted preload="metadata" playsInline /><span style={{position:'absolute', left:4, bottom:4, background:'#000000cc', color:'#fff', borderRadius:4, padding:'2px 5px', fontSize:10, fontWeight:700, lineHeight:1}}>▶</span></> : <img src={m.url} alt="" loading="lazy" />}
             </button>
-            <button type="button" className="warehouse-media-remove" aria-label={`Gỡ ${m.name} khỏi bài viết`} title={`Gỡ ${m.name} khỏi bài viết`} onClick={() => removeAttachedMedia(it, m.id)} disabled={busy || imageBusy}>×</button>
+            <button type="button" className="warehouse-media-remove" aria-label={`Gỡ ${m.name} khỏi bài viết`} title={`Gỡ ${m.name} khỏi bài viết`} onClick={() => setRemoveConfirm({ item: it, media: m })} disabled={busy || imageBusy}>×</button>
           </div>)}
           {attachedMedia(it).length > 4 && (
             <div style={{width:56, height:56, borderRadius:6, background:'#eee', display:'flex', alignItems:'center', justifyContent:'center', fontSize:12, fontWeight:700, color:'#555', flexShrink:0}}>
@@ -294,6 +302,16 @@ export function ContentWarehousePage({ resolveStyleName }) {
                 : current)} />)}
       </div>
     </dialog>
+    {removeConfirm && <div className="modal-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setRemoveConfirm(null) }} style={{position:'fixed', inset:0, background:'#0008', display:'grid', placeItems:'center', zIndex:60}}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Xác nhận gỡ ảnh" onClick={event => event.stopPropagation()} style={{maxWidth:420, width:'90%', background:'#fff', borderRadius:12, padding:20, boxShadow:'0 8px 30px rgba(0,0,0,.2)'}}>
+        <h2 style={{margin:0, fontSize:17}}>Gỡ ảnh khỏi bài viết?</h2>
+        <p style={{margin:'10px 0 0', fontSize:13, color:'#555', lineHeight:1.5}}>Ảnh “{removeConfirm.media.name}” sẽ được gỡ khỏi bài viết. Tệp vẫn giữ trong Thư viện media.</p>
+        <div style={{display:'flex', gap:8, justifyContent:'flex-end', marginTop:16}}>
+          <button type="button" className="outline" onClick={() => setRemoveConfirm(null)} disabled={busy} style={{height:34}}>Hủy</button>
+          <button type="button" className="primary" autoFocus onClick={() => { const { item, media } = removeConfirm; setRemoveConfirm(null); removeAttachedMedia(item, media.id) }} disabled={busy} style={{height:34}}>Đồng ý</button>
+        </div>
+      </div>
+    </div>}
     {scheduleFor && <ScheduleModal contentId={scheduleFor} onClose={()=>setScheduleFor(null)} onCreated={refresh} />}
     {imageConfirm && <div className="modal-overlay" onMouseDown={e=>{ if (e.target === e.currentTarget && !imageBusy) setImageConfirm(null) }} style={{position:'fixed', inset:0, background:'#0008', display:'grid', placeItems:'center', zIndex:50}}>
       <div className="modal" role="dialog" aria-modal="true" aria-label="Đổi ảnh AI" onClick={e=>e.stopPropagation()} style={{maxWidth:460, width:'90%', background:'#fff', borderRadius:12, padding:20, boxShadow:'0 8px 30px rgba(0,0,0,.2)'}}>
